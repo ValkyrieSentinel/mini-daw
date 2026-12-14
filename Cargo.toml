@@ -10,7 +10,7 @@ publish = false
 # The sound: synth, parameters, effects and dsp. Taken from git; to work on
 # both at once, point it at a checkout next to this one (see README,
 # "Working on runedsp too").
-runedsp = { git = "https://github.com/ValkyrieSentinel/runedsp", rev = "21d80f083a326d61209f1c5967ab850e42a39e65", default-features = false }
+runedsp = { git = "https://github.com/ValkyrieSentinel/runedsp", tag = "v0.2.0", default-features = false }
 clap-sys = "0.6"
 flacenc = { version = "0.5", default-features = false, features = ["par"] }
 ctrlc = { version = "3", optional = true }
