@@ -249,7 +249,10 @@ Ctrl+Enter (or `apply`) puts the notes in a clip and the sound in the track's
 synth. The clip replaces the clip picked on that track; with none picked, or
 with an `at` line, it goes in at that bar, over whatever was there. The notes
 are saved as `TRACK-code1.mid` next to the project, so the clip it replaced
-stays as it was. `from clip` writes the picked clip and its track's sound as
+stays as it was. Code with several `track` lines (a bass, a lead and a pad
+pasted in one go) is that many parts: each goes on its own track with its own
+preset and knobs, the bar over the editor lists them, and nothing is put in
+unless every part is good. `from clip` writes the picked clip and its track's sound as
 code (one line of notes and chords at a time: a note still held when the next
 starts is cut short there; the log says how many notes changed), and `back`
 returns to the code from before.
