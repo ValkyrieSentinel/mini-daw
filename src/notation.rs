@@ -220,6 +220,48 @@ pub fn parse(text: &str) -> (Script, Vec<Problem>) {
     (script, problems)
 }
 
+/// Reads code that may hold several parts, each starting at its own
+/// `track` line (a bass, a lead and a pad pasted together). Lines before the
+/// first `track` line belong to the first part. Each part is read on its own,
+/// so one part's preset, knobs and notes never reach another; line numbers
+/// stay those of the whole text. With one `track` line or none this is
+/// [`parse`].
+pub fn parse_parts(text: &str) -> (Vec<Script>, Vec<Problem>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            let body = strip_comment(l);
+            let first = body.split_whitespace().next().unwrap_or("");
+            first.eq_ignore_ascii_case("track") && !body.contains('=')
+        })
+        .map(|(n, _)| n)
+        .collect();
+    if starts.len() < 2 {
+        let (s, p) = parse(text);
+        return (vec![s], p);
+    }
+    let mut scripts = Vec::new();
+    let mut problems = Vec::new();
+    for (k, &start) in starts.iter().enumerate() {
+        let from = if k == 0 { 0 } else { start };
+        let to = starts.get(k + 1).copied().unwrap_or(lines.len());
+        // the other parts' lines are left empty, so the line numbers hold
+        let part: String = lines
+            .iter()
+            .enumerate()
+            .map(|(n, l)| if (from..to).contains(&n) { *l } else { "" })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (s, p) = parse(&part);
+        scripts.push(s);
+        problems.extend(p);
+    }
+    problems.sort_by_key(|p| (p.line, p.col));
+    (scripts, problems)
+}
+
 /// True when any problem is an error.
 pub fn has_errors(problems: &[Problem]) -> bool {
     problems.iter().any(|p| !p.warning)
@@ -988,6 +1030,110 @@ mod tests {
         assert_eq!(seq.length_beats(), 4.0);
         let ons: Vec<_> = seq.events().iter().filter(|e| e.data[0] == 0x92).map(|e| (e.beat, e.data[1], e.data[2])).collect();
         assert_eq!(ons, vec![(0.0, 60, 90), (0.5, 64, 90), (0.5, 67, 90)]);
+    }
+
+    /// Three 8-bar parts pasted at once, with the new voice and LFO knobs.
+    const THREE_PARTS: &str = "\
+# bass
+track bass
+at 1
+preset glide-bass
+voice_mode = legato
+glide = 0.08
+v108 (a1/8 a2 r a1 r a1 a2 a1)x2 | (f1/8 f2 r f1 r f1 f2 f1)x2 |
+(c2/8 c3 r c2 r c2 c3 c2)x2 | (g1/8 g2 r g1 r g1 g2 b1)x2 |
+
+# lead
+track lead
+at 1
+preset supersaw-lead
+unison = 5
+lfo_sync = 8th
+v92 ((a3/16 c4 e4)x5 b4)x2 | ((f3/16 a3 c4)x5 e4)x2 |
+((c4/16 e4 g4)x5 b4)x2 | ((g3/16 b3 d4)x5 a4)x2 |
+
+# pad
+track pad
+at 1
+preset dark-pad
+noise = 0.05
+v70 [a2 e3 a3 c4]/1 [a2 e3 g3 c4]/1 | [f2 c3 a3 c4]/1 [f2 c3 g3 c4]/1 |
+[c3 g3 b3 e4]/1 [c3 g3 e4]/1 | [g2 d3 b3 d4]/1 [g2 d3 a3 e4]/1 |
+";
+
+    #[test]
+    fn parts_pasted_together_stay_apart() {
+        let (scripts, problems) = parse_parts(THREE_PARTS);
+        assert!(!has_errors(&problems), "{problems:?}");
+        let names: Vec<&str> = scripts.iter().map(|s| s.track.as_ref().unwrap().0.as_str()).collect();
+        assert_eq!(names, ["bass", "lead", "pad"]);
+        let presets: Vec<&str> = scripts.iter().map(|s| s.preset.as_ref().unwrap().0.as_str()).collect();
+        assert_eq!(presets, ["glide-bass", "supersaw-lead", "dark-pad"]);
+        let knobs: Vec<Vec<&str>> =
+            scripts.iter().map(|s| s.params.iter().map(|p| PARAMS[p.0].id).collect()).collect();
+        assert_eq!(knobs, [vec!["voice_mode", "glide"], vec!["unison", "lfo_sync"], vec!["noise"]]);
+        for s in &scripts {
+            assert_eq!(s.at_bar.map(|a| a.0), Some(1));
+            assert_eq!(s.length, 8.0 * BAR, "{:?}", s.track);
+            assert!(s.notes.iter().all(|n| n.start < 8.0 * BAR));
+        }
+        // each part's notes are its own: the bass stays low, the pad has chords
+        assert!(scripts[0].notes.iter().all(|n| n.key < 60));
+        assert_eq!(scripts[2].notes.len(), 31);
+        // one part alone reads the same as before
+        let bass_only: String = THREE_PARTS.lines().take(8).collect::<Vec<_>>().join("\n");
+        let (one, p) = parse_parts(&bass_only);
+        assert_eq!((one.len(), p), (1, parse(&bass_only).1));
+        assert_eq!(one[0], parse(&bass_only).0);
+    }
+
+    #[test]
+    fn a_wrong_line_in_one_part_is_found_at_its_own_line() {
+        let text = THREE_PARTS.replace("noise = 0.05", "nois = 0.05");
+        let (_, problems) = parse_parts(&text);
+        assert!(has_errors(&problems));
+        let line = text.lines().position(|l| l.starts_with("nois =")).unwrap() + 1;
+        assert_eq!(problems.iter().filter(|p| !p.warning).map(|p| p.line).collect::<Vec<_>>(), [line]);
+    }
+
+    #[test]
+    fn replacing_a_part_again_and_again_gives_the_same_clip() {
+        // the same 8 bars applied over and over, with the sound changed each time
+        let first = parse_parts(THREE_PARTS).0;
+        for (k, sync) in ["16th", "8th", "Beat", "Bar"].iter().enumerate() {
+            let text = THREE_PARTS.replace("lfo_sync = 8th", &format!("lfo_sync = {sync}")).replace(
+                "unison = 5",
+                &format!("unison = {}", k + 1),
+            );
+            let (scripts, problems) = parse_parts(&text);
+            assert!(problems.is_empty(), "{problems:?}");
+            for (a, b) in scripts.iter().zip(&first) {
+                assert_eq!(a.notes, b.notes);
+                assert_eq!(a.length, b.length);
+            }
+            let lead = &scripts[1].params;
+            assert_eq!(lead[0].1, (k + 1) as f32);
+        }
+    }
+
+    #[test]
+    fn every_built_in_sound_reads_back_from_its_code() {
+        // choices with spaces, like `lfo_sync = 2 beats`, survive the trip
+        let dir = std::env::temp_dir();
+        for (name, text) in crate::synth_params::BUILTIN_PRESETS {
+            let a = SynthParams::new();
+            a.load_preset(text);
+            let b = SynthParams::new();
+            apply_sound(&ok(&sound_code(&a)), &b, &dir).unwrap();
+            for (i, p) in PARAMS.iter().enumerate() {
+                assert_eq!(a.get(i), b.get(i), "{name}: {}", p.id);
+            }
+        }
+        let a = SynthParams::new();
+        a.set_text("lfo_sync", "2 beats").unwrap();
+        let b = SynthParams::new();
+        apply_sound(&ok(&sound_code(&a)), &b, &dir).unwrap();
+        assert_eq!(b.get_by_id("lfo_sync"), Some(4.0));
     }
 
     #[test]

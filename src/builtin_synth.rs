@@ -66,6 +66,9 @@ impl Node for RuneSynth {
     fn process(&mut self, info: &BlockInfo, events: &[MidiEvent], out_l: &mut [f32], out_r: &mut [f32]) {
         let n = info.frames.min(out_l.len()).min(out_r.len());
         let params = &self.params;
+        // tempo and song position, for an LFO synced to the song
+        let beat = info.playing.then_some(info.song_pos_beats);
+        self.synth.set_transport(info.tempo, beat);
         self.synth.process(
             events,
             |ev| ev.offset as usize,

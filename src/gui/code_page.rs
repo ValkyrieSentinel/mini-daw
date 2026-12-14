@@ -8,6 +8,10 @@
 //! MIDI file of their own next to the song, so the clip it replaces stays
 //! as it was. `from clip` writes the picked clip (and the track's sound)
 //! back as code.
+//!
+//! Code can hold several parts, each from its own `track` line (a bass, a
+//! lead and a pad pasted in one go). Each part goes on its own track with
+//! its own sound, and nothing is put in unless every part is good.
 
 use std::sync::Arc;
 
@@ -60,7 +64,7 @@ impl App {
     pub(super) fn code_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.code.checked.as_deref() != Some(self.code.text.as_str()) {
-            self.code.problems = notation::parse(&self.code.text).1;
+            self.code.problems = notation::parse_parts(&self.code.text).1;
             self.code.checked = Some(self.code.text.clone());
         }
         let errors = notation::has_errors(&self.code.problems);
@@ -82,8 +86,8 @@ impl App {
             }
             open_roll = ui.button("piano roll").on_hover_text("Show the picked clip in the piano roll").clicked();
             ui.add_space(12.0);
-            let target = self.code_target();
-            ui.label(egui::RichText::new(self.target_text(&target)).color(theme::DIM));
+            let targets = self.code_targets();
+            ui.label(egui::RichText::new(self.targets_text(&targets)).color(theme::DIM));
         });
         ui.label(egui::RichText::new(HELP).color(theme::DIM).small());
         ui.add_space(4.0);
@@ -165,21 +169,47 @@ impl App {
         }
     }
 
-    fn code_target(&self) -> Target {
-        let (script, problems) = notation::parse(&self.code.text);
+    /// What applying each part would do.
+    fn code_targets(&self) -> Vec<Target> {
+        let (scripts, problems) = notation::parse_parts(&self.code.text);
         if notation::has_errors(&problems) || self.session.tracks.is_empty() {
-            return Target::Nothing;
+            return vec![Target::Nothing];
         }
-        let Ok(track) = self.code_track(&script) else { return Target::Nothing };
+        let mut sel = self.item_sel;
+        let mut out = Vec::new();
+        for script in &scripts {
+            let Ok(track) = self.code_track(script) else { return vec![Target::Nothing] };
+            out.push(self.part_target(script, track, &mut sel));
+        }
+        out
+    }
+
+    /// What one part does. The picked clip is replaced by the first part on
+    /// its track with no `at` line, and by no other.
+    fn part_target(&self, script: &Script, track: usize, sel: &mut Option<(usize, usize)>) -> Target {
         if !script.has_notes {
             return if script.uses_synth() { Target::SoundOnly { track } } else { Target::Nothing };
         }
-        match (script.at_bar, self.item_sel) {
+        match (script.at_bar, *sel) {
             (None, Some((t, i))) if t == track && i < self.session.tracks[t].spec.items.len() => {
+                *sel = None;
                 Target::Replace { track, item: i }
             }
             (Some((bar, _)), _) => Target::New { track, bar },
             _ => Target::New { track, bar: self.playhead_bar() },
+        }
+    }
+
+    fn targets_text(&self, targets: &[Target]) -> String {
+        let parts: Vec<String> =
+            targets.iter().map(|t| self.target_text(t)).filter(|t| !t.is_empty()).collect();
+        if parts.len() > 1 {
+            // the hint about picking a clip only fits one part
+            let short: Vec<String> =
+                parts.iter().map(|p| p.split(" (pick").next().unwrap_or(p).to_string()).collect();
+            format!("{} parts · {}", short.len(), short.join(" · "))
+        } else {
+            parts.concat()
         }
     }
 
@@ -205,11 +235,11 @@ impl App {
         (self.handle.status().position_beats() / notation::BAR).floor().max(0.0) as u32 + 1
     }
 
-    /// Puts the code in: the notes as a clip, then the sound. Nothing is
-    /// changed when a line is wrong.
+    /// Puts the code in: for each part, the notes as a clip, then the
+    /// sound. Nothing is changed when a line of any part is wrong.
     fn apply_code(&mut self) {
         let text = self.code.text.clone();
-        let (script, mut problems) = notation::parse(&text);
+        let (scripts, mut problems) = notation::parse_parts(&text);
         self.code.checked = Some(text);
         let fail = |app: &mut App, mut problems: Vec<Problem>, p: Problem| {
             problems.push(p);
@@ -224,58 +254,68 @@ impl App {
             self.say("there are no tracks to put the notes on");
             return;
         }
-        let track = match self.code_track(&script) {
-            Ok(t) => t,
-            Err(p) => return fail(self, problems, p),
-        };
         let dir = project::presets_dir();
-        let params = self.session.tracks[track].params.clone();
-        if script.uses_synth() {
-            if params.is_none() {
-                let t = &self.session.tracks[track];
-                let p = Problem::on_line(
-                    script.sound_line(),
-                    format!("{} plays {}, which has no synth sound to set", t.spec.name, t.instrument_name),
-                );
-                return fail(self, problems, p);
-            }
-            if let Err(p) = notation::preset_base(&script, &dir) {
-                return fail(self, problems, p);
-            }
-        }
-        if script.has_notes && !self.place_code_clip(track, &script) {
-            self.code.problems = problems;
-            return;
-        }
-        if let Some(params) = params.filter(|_| script.uses_synth()) {
-            match notation::apply_sound(&script, &params, &dir) {
-                Ok((said, more)) => {
-                    for line in said {
-                        self.say(line);
-                    }
-                    let shown = script.saves.last().map(|s| s.0.clone()).or_else(|| script.preset.as_ref().map(|p| p.0.clone()));
-                    if let (Some(name), Some(slot)) = (shown, self.presets.get_mut(track)) {
-                        *slot = Some(name);
-                    }
-                    problems.extend(more);
+        // every part is checked before any is put in
+        let mut tracks = Vec::new();
+        for script in &scripts {
+            let track = match self.code_track(script) {
+                Ok(t) => t,
+                Err(p) => return fail(self, problems, p),
+            };
+            if script.uses_synth() {
+                if self.session.tracks[track].params.is_none() {
+                    let t = &self.session.tracks[track];
+                    let p = Problem::on_line(
+                        script.sound_line(),
+                        format!("{} plays {}, which has no synth sound to set", t.spec.name, t.instrument_name),
+                    );
+                    return fail(self, problems, p);
                 }
-                Err(p) => problems.push(p),
+                if let Err(p) = notation::preset_base(script, &dir) {
+                    return fail(self, problems, p);
+                }
             }
-            let name = self.session.tracks[track].spec.name.clone();
-            self.say(format!("{name}: sound set from the code"));
+            tracks.push(track);
+        }
+        let mut sel = self.item_sel;
+        for (script, &track) in scripts.iter().zip(&tracks) {
+            let replace = match self.part_target(script, track, &mut sel) {
+                Target::Replace { item, .. } => Some(item),
+                _ => None,
+            };
+            if script.has_notes && !self.place_code_clip(track, script, replace) {
+                self.code.problems = problems;
+                return;
+            }
+            let params = self.session.tracks[track].params.clone();
+            if let Some(params) = params.filter(|_| script.uses_synth()) {
+                match notation::apply_sound(script, &params, &dir) {
+                    Ok((said, more)) => {
+                        for line in said {
+                            self.say(line);
+                        }
+                        let shown =
+                            script.saves.last().map(|s| s.0.clone()).or_else(|| script.preset.as_ref().map(|p| p.0.clone()));
+                        if let (Some(name), Some(slot)) = (shown, self.presets.get_mut(track)) {
+                            *slot = Some(name);
+                        }
+                        problems.extend(more);
+                    }
+                    Err(p) => problems.push(p),
+                }
+                let name = self.session.tracks[track].spec.name.clone();
+                self.say(format!("{name}: sound set from the code"));
+            }
         }
         problems.sort_by_key(|p| (p.line, p.col));
         self.code.problems = problems;
     }
 
     /// Saves the code's notes as a MIDI file and puts them on the track.
-    fn place_code_clip(&mut self, track: usize, script: &Script) -> bool {
+    /// `replace` is the clip on the track that the notes take the place of.
+    fn place_code_clip(&mut self, track: usize, script: &Script, replace: Option<usize>) -> bool {
         let len = script.length;
         let name = self.session.tracks[track].spec.name.clone();
-        let replace = match (script.at_bar, self.item_sel) {
-            (None, Some((t, i))) if t == track && i < self.session.tracks[t].spec.items.len() => Some(i),
-            _ => None,
-        };
         let channel = replace
             .and_then(|i| self.session.tracks[track].clips[i].events().iter().find(|e| e.data[0] & 0xF0 == 0x90))
             .map_or(0, |e| e.data[0] & 0x0F);
