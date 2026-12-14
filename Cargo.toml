@@ -10,7 +10,9 @@ publish = false
 # The sound: synth, parameters, effects and dsp. Taken from git; to work on
 # both at once, point it at a checkout next to this one (see README,
 # "Working on runedsp too").
-runedsp = { git = "https://github.com/ValkyrieSentinel/runedsp", tag = "v0.2.0", default-features = false }
+# Unison, glide, voice modes and LFO routing: runedsp PR (branch
+# claude/synth-voices), by commit until it is merged and tagged.
+runedsp = { git = "https://github.com/ValkyrieSentinel/runedsp", rev = "2280b3738ab60a72305a696165ffd7e486cdf80a", default-features = false }
 clap-sys = "0.6"
 flacenc = { version = "0.5", default-features = false, features = ["par"] }
 ctrlc = { version = "3", optional = true }

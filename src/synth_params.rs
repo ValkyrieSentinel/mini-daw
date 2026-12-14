@@ -198,6 +198,127 @@ reverb_mix = 0.0
 gain = -2
 ",
     ),
+    (
+        "supersaw-lead",
+        "morph = 15
+unison = 7
+unison_detune = 35
+unison_spread = 0.9
+cutoff = 3800
+resonance = 1.2
+env_amount = 2500
+env_attack = 0.004
+env_decay = 0.35
+env_sustain = 0.7
+env_release = 0.35
+lfo_rate = 5.5
+lfo_to_pitch = 0.15
+lfo_fade = 0.6
+shaper_drive = 2.5
+chorus_enabled = off
+reverb_mix = 0.3
+gain = -4
+",
+    ),
+    (
+        "glide-bass",
+        "voice_mode = Legato
+glide = 0.09
+filter_type = Ladder (Moog)
+morph = 13
+unison = 3
+unison_detune = 10
+unison_spread = 0
+cutoff = 380
+ladder_resonance = 2.4
+ladder_drive = 3.5
+env_amount = 1800
+env_attack = 0.002
+env_decay = 0.25
+env_sustain = 0.4
+env_release = 0.1
+shaper_drive = 4
+master_saturation = 2.2
+sub_level = 0.5
+chorus_enabled = off
+reverb_mix = 0.0
+gain = 0
+",
+    ),
+    (
+        "wobble-bass",
+        "voice_mode = Mono
+filter_type = Ladder (Moog)
+morph = 15
+unison = 2
+unison_detune = 15
+unison_spread = 0
+cutoff = 260
+ladder_resonance = 2.8
+ladder_drive = 5
+lfo_sync = 8th
+lfo_shape = Triangle
+lfo_to_cutoff = 3
+env_attack = 0.002
+env_decay = 0.3
+env_sustain = 1
+env_release = 0.08
+shaper_drive = 6
+shaper_asym = 0.25
+master_saturation = 2.6
+sub_level = 0.4
+chorus_enabled = off
+reverb_mix = 0.0
+gain = -3
+",
+    ),
+    (
+        "dark-pad",
+        "morph = 9
+unison = 5
+unison_detune = 18
+unison_spread = 1
+noise = 0.04
+cutoff = 1500
+resonance = 1.6
+lfo_rate = 0.15
+lfo_shape = Triangle
+lfo_to_cutoff = 0.8
+lfo_to_morph = 3
+env_attack = 1.2
+env_decay = 1.5
+env_sustain = 0.8
+env_release = 3
+chorus_enabled = on
+chorus_mix = 0.5
+chorus_depth = 16
+reverb_mix = 0.6
+reverb_feedback = 0.8
+reverb_damp = 0.75
+gain = 0
+",
+    ),
+    (
+        "vibrato-lead",
+        "voice_mode = Legato
+glide = 0.06
+morph = 11
+cutoff = 2600
+resonance = 2
+env_amount = 1200
+env_attack = 0.01
+env_decay = 0.4
+env_sustain = 0.75
+env_release = 0.3
+lfo_rate = 5.8
+lfo_to_pitch = 0.35
+lfo_fade = 0.5
+shaper_drive = 3
+chorus_mix = 0.35
+reverb_mix = 0.35
+gain = -3
+",
+    ),
 ];
 
 pub fn builtin_preset(name: &str) -> Option<&'static str> {
@@ -222,6 +343,15 @@ mod tests {
             assert!(s.load_preset(text).is_empty(), "preset {name} has bad lines");
         }
         assert!(builtin_preset("Moog-Bass").is_some());
+        // the presets that use the voice and LFO knobs really set them
+        let s = SynthParams::new();
+        s.load_preset(builtin_preset("wobble-bass").unwrap());
+        assert_eq!(s.get_by_id("voice_mode"), Some(1.0));
+        assert_eq!(s.get_by_id("lfo_sync"), Some(2.0));
+        assert_eq!(s.get_by_id("lfo_shape"), Some(1.0));
+        s.load_preset(builtin_preset("glide-bass").unwrap());
+        assert_eq!(s.get_by_id("voice_mode"), Some(2.0));
+        assert_eq!(s.get_by_id("unison"), Some(3.0));
     }
 
     #[test]
