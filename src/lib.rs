@@ -1,13 +1,15 @@
-//! mini-daw: the stage 1 core of a small DAW.
+//! mini-daw: a small DAW around the RuneDSP synth. The sound (synth,
+//! parameters, effects, dsp) comes from the `runedsp` crate; this is the rest.
 //!
 //! - `graph`: tracks (instrument, clip, channel strip) summed into the master
 //! - `mixer`: volume, pan, mute, solo, sends and meters, shared lock-free
-//! - `fx`: insert effects (EQ, compressor, delay) on tracks and the master, and the shared reverb
+//! - `fx`: `runedsp::fx` (insert effects on tracks and the master, the shared
+//!   reverb) and effect presets as files
 //! - `transport`: play/stop/locate and the musical clock
 //! - `sequence`: looped MIDI clips (demo or MIDI file) and their sequencer
 //! - `project`: a song as text: tracks, instruments, clips, mixer settings
-//! - `builtin_synth` / `synth_params`: RuneDSP linked in as a native
-//!   instrument, with its parameters, MIDI CC mapping and presets
+//! - `builtin_synth` / `synth_params`: `runedsp::Synth` as a native
+//!   instrument, with its MIDI CC mapping, A/B compare and presets
 //! - `clap_host`: loads a CLAP plugin (such as runedsp) and runs it as a node
 //! - `engine`: the audio-thread loop tying these together, controlled through
 //!   a lock-free command queue
@@ -18,8 +20,11 @@
 //! - `gui` (feature `gui`): the window
 //! - `export`: the song (or one track) to WAV, FLAC, MP3 or MIDI
 //! - `midi_out`: clips to a MIDI file
-//! - `dsp`: oversampling, true peak, the master limiter, the loudness meter,
-//!   dither
+//! - `notation`: notes and a synth sound written as text (the code page)
+//! - `rt`: checks of the real-time rule (allocation counter, trace points)
+//! - `recovery`: safe saving, autosave and recovery, the crash log
+//! - `dsp`: `runedsp::dsp`: oversampling, true peak, the master limiter, the
+//!   loudness meter, dither, FTZ/DAZ
 //!
 //! Real-time rule for everything called from `Engine::process`: no
 //! allocation, no locks, no I/O. Buffers are sized up front.
@@ -28,7 +33,7 @@
 pub mod builtin_synth;
 pub mod clap_host;
 pub mod control;
-pub mod dsp;
+pub use runedsp::dsp;
 pub mod engine;
 pub mod event;
 pub mod export;

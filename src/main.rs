@@ -61,7 +61,7 @@ SOUND (applies to every track):
 RUNNING:
     --tempo BPM         Tempo (default: the project's or MIDI file's, else 120)
     --play              Start the transport right away
-    --connect           Connect outputs to the system playback ports
+    --connect           JACK: connect the outputs to the system playback ports
     --recover           Open the autosave of --project (or of the last
                         unsaved song) instead: mini-daw autosaves every 2
                         minutes and when it quits, and says at start when an
@@ -566,23 +566,43 @@ fn run_live(o: &Options, spec: &ProjectSpec) -> Result<(), String> {
         }
     }
     if o.mlock {
+        #[cfg(feature = "jack")]
         match jack_backend::lock_memory() {
             Ok(what) => studio.console.say(what),
             Err(e) => studio.console.say(e),
         }
+        #[cfg(not(feature = "jack"))]
+        studio.console.say("--mlock works only in a build with JACK");
     }
-    let running = jack_backend::start(client, engine, o.connect)?;
-    println!(
-        "running as JACK client \"{}\". Connect MIDI to midi_in.",
-        running.client().name()
-    );
-    // the backend looks at the audio thread's scheduling in its first block
-    for _ in 0..50 {
-        if handle.status().scheduling().is_some() {
-            break;
+    let running = match opened {
+        #[cfg(feature = "jack")]
+        Opened::Jack(client) => {
+            let r = jack_backend::start(client, engine, o.connect)?;
+            println!(
+                "running as JACK client \"{}\". Connect MIDI to midi_in.",
+                r.client().name()
+            );
+            // the backend looks at the audio thread's scheduling in its first block
+            for _ in 0..50 {
+                if handle.status().scheduling().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Audio::Jack(r)
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+        #[cfg(feature = "system-audio")]
+        Opened::System(out) => {
+            let r = system_audio::start(out, engine)?;
+            if r.midi_inputs().is_empty() {
+                println!("no MIDI keyboard found (plug one in and start again)");
+            }
+            for name in r.midi_inputs() {
+                println!("MIDI input: {name}");
+            }
+            Audio::System(r)
+        }
+    };
     if let Some(warning) = control::health_warning(handle.status()) {
         studio.console.say(warning);
     }

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Traces mini-daw's audio thread with eBPF (bpftrace) and prints what makes
-# it late: see "Finding clicks with eBPF" in mini-daw/README.md.
+# it late: see "Finding clicks with eBPF" in README.md.
 #
-#   sudo mini-daw/tools/rt-trace.sh                 # the running mini-daw
-#   sudo mini-daw/tools/rt-trace.sh -p 1234         # one process by PID
-#   sudo mini-daw/tools/rt-trace.sh -b ./target/release/mini-daw
+#   sudo tools/rt-trace.sh                 # the running mini-daw
+#   sudo tools/rt-trace.sh -p 1234         # one process by PID
+#   sudo tools/rt-trace.sh -b ./target/release/mini-daw
 #   options: -l PCT   a block is late over PCT % of its time (default 80)
 #            -w US    a wakeup is slow over US microseconds (default 300)
 #            -n       print the script it would run and stop

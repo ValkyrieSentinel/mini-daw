@@ -2,11 +2,15 @@
 name = "mini-daw"
 version = "0.1.0"
 edition = "2024"
-description = "Minimal DAW core: audio graph, transport/clock, CLAP hosting and JACK output"
+description = "Small DAW around the RuneDSP synth: audio graph, transport, sequencer, mixer, CLAP hosting, JACK or system output, export and a window"
 license = "MIT"
 publish = false
 
 [dependencies]
+# The sound: synth, parameters, effects and dsp. Taken from git; to work on
+# both at once, point it at a checkout next to this one (see README,
+# "Working on runedsp too").
+runedsp = { git = "https://github.com/ValkyrieSentinel/runedsp", branch = "claude/split-core", default-features = false }
 clap-sys = "0.6"
 flacenc = { version = "0.5", default-features = false, features = ["par"] }
 ctrlc = { version = "3", optional = true }
@@ -27,16 +31,33 @@ midir = { version = "0.11", optional = true }
 # is available.
 default = ["jack", "builtin-synth"]
 jack = ["dep:jack", "dep:ctrlc", "dep:libc"]
-# RuneDSP built into the DAW. Compiles ../zig_dsp with `zig` (on PATH, or ZIG=...).
-builtin-synth = []
+# The system's own sound output, no JACK server needed: WASAPI on Windows,
+# Core Audio on macOS, ALSA on Linux (needs the ALSA development files there).
+# MIDI keyboards are opened through the system too. With both this and jack,
+# JACK is used when its server runs and the system output otherwise.
+system-audio = ["dep:cpal", "dep:midir", "dep:ctrlc"]
+# RuneDSP built into the DAW. Builds runedsp's Zig engine with `zig` 0.14
+# (on PATH, or ZIG=...).
+builtin-synth = ["runedsp/synth"]
 # MP3 export through LAME (C code, LGPL-3.0, compiled from source; needs a
-# C compiler). Off by default: cargo build --release -p mini-daw --features mp3
+# C compiler). Off by default: cargo build --release --features mp3
 mp3 = ["dep:mp3lame-encoder"]
 # The window (--gui): egui through OpenGL (X11 or Wayland on Linux). Off by
 # default, so the terminal build stays small:
-#     cargo build --release -p mini-daw --features gui
+#     cargo build --release --features gui
 # Needs a sound output: jack (on by default) or system-audio.
 gui = ["dep:eframe"]
 
 [dev-dependencies]
 claxon = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# unwind, not abort: mini-daw catches a panic in the audio engine or the
+# window, keeps the song in its autosave and plays silence instead of dying.
+panic = "unwind"
+# keep the symbol table (only debug info goes), so the eBPF tracer
+# (tools/rt-trace.sh) can find mini-daw's trace points
+strip = "debuginfo"

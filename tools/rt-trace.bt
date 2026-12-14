@@ -3,7 +3,7 @@
  * from the kernel with eBPF while you play, and says what got in its way.
  *
  * Run it through rt-trace.sh (it fills in the program's path and limits);
- * see "Finding clicks with eBPF" in mini-daw/README.md.
+ * see "Finding clicks with eBPF" in README.md.
  *
  * For every audio block (between mini_daw_block_begin and
  * mini_daw_block_end, two empty functions in mini-daw made for this):

@@ -6,7 +6,8 @@ roll, a mixer and the synth's knobs (optional, see [The window](#the-window)).
 
 What it does:
 
-- **RuneDSP built in**: the DAW compiles the RuneDSP engine (the Zig DSP)
+- **RuneDSP built in**: the DAW links the RuneDSP engine (the Zig DSP, from
+  the [runedsp](https://github.com/ValkyrieSentinel/runedsp) library)
   straight into itself, so it plays without a `.clap` file. All 33 synth
   parameters are controlled from the DAW: typed commands, MIDI CC, and
   presets you can load and save.
@@ -61,7 +62,7 @@ What it does:
 ## Download
 
 Ready-made builds for Linux, Windows and macOS (Apple Silicon and Intel) are
-on the [releases page](https://github.com/ValkyrieSentinel/runedsp/releases):
+on the [releases page](https://github.com/ValkyrieSentinel/mini-daw/releases):
 unpack and start `mini-daw`. They have the window, the system's sound output,
 MP3 export and the RuneDSP plugin (`runedsp.clap`). Started with no options,
 mini-daw opens the window with the demo song and plays through the system's
@@ -81,19 +82,23 @@ The builds are not signed by a registered developer, so the system asks once:
 A new release is built by pushing a tag that starts with `v`
 (`git tag v0.2.0 && git push origin v0.2.0`): the `Release builds` workflow
 builds the three systems and attaches the archives to the release. Every pull
-request is built and tested on all three by the `CI` workflow.
+request can be built and tested on all three by the `CI` workflow, started
+by hand from the Actions tab. The release builds take the plugin from a
+runedsp checkout of the tag named in `Cargo.toml`.
 
 ## Build and run
 
-Building needs Zig 0.14 (for the built-in synth, the same Zig the plugin
-uses) and, for JACK, its dev files (e.g. `libjack-jackd2-dev`); for the
+Building needs Zig 0.14 (for the built-in synth; the runedsp library
+builds its engine with it) and, for JACK, its dev files (e.g. `libjack-jackd2-dev`); for the
 system output on Linux, the ALSA dev files (`libasound2-dev`). Set
 `ZIG=/path/zig` if `zig` is not on your PATH. Builds on your own machine use
 its CPU's newest instructions; set `ZIG_CPU=x86_64_v2` (or `baseline`) for a
-build to hand to other people.
+build to hand to other people. The synth and the effects come from
+[runedsp](https://github.com/ValkyrieSentinel/runedsp), which Cargo fetches
+by itself.
 
 ```bash
-cargo build --release -p mini-daw
+cargo build --release
 
 # the demo song (bass, arpeggio, pad) live through JACK:
 # start JACK first (qjackctl or jackd)
@@ -111,24 +116,41 @@ cargo build --release -p mini-daw
 ./target/release/mini-daw --project song.daw --render bass.flac --track bass
 
 # MP3 export needs LAME, compiled in with a feature (see below)
-cargo build --release -p mini-daw --features mp3
+cargo build --release --features mp3
 ./target/release/mini-daw --project song.daw --render song.mp3
 
 # the window: built with a feature, see "The window" below
-cargo build --release -p mini-daw --features gui
+cargo build --release --features gui
 ./target/release/mini-daw --project song.daw --gui
 
 # without JACK: the system's sound output, as the downloads have it
 # (on Windows and macOS: --no-default-features --features builtin-synth,system-audio,gui)
-cargo build --release -p mini-daw --features gui,system-audio
+cargo build --release --features gui,system-audio
 ./target/release/mini-daw --audio system --play
 ./target/release/mini-daw --list-devices
 ./target/release/mini-daw --device "USB" --gui
 
-# host the plugin build instead of the built-in synth, on every track
-cargo build --release -p runedsp
-./target/release/mini-daw --plugin target/release/librunedsp.so --connect --play
+# the saved demo project, with its edited clips:
+./target/release/mini-daw --project demo/song.daw --connect --play
+
+# host the plugin instead of the built-in synth, on every track
+# (built in a runedsp checkout: cargo build --release -p runedsp-plugin)
+./target/release/mini-daw --plugin ../runedsp/target/release/librunedsp.so --connect --play
 ```
+
+### Working on runedsp too
+
+Put a runedsp checkout next to this one (`../runedsp`) and create
+`.cargo/config.toml` here (it is not committed):
+
+```toml
+[patch."https://github.com/ValkyrieSentinel/runedsp"]
+runedsp = { path = "../runedsp/crates/runedsp" }
+```
+
+Every build of mini-daw then uses your local runedsp, so a change in the
+synth or an effect is heard on the next `cargo run`. Delete the file to go
+back to the version in `Cargo.toml`.
 
 Options: `--preset NAME|FILE` gives every track that sound (`init`,
 `moog-bass`, `pluck`, `pad`, or a file saved with `save`), `--list-params`
@@ -139,7 +161,11 @@ For export: `--loops N` (passes of the song, default 1), `--bars N`,
 `--sample-rate HZ`, `--track N|NAME`, `--normalize LUFS` (bring the song's
 integrated loudness to that target, -40 to -5; the limiter keeps the true
 peak under the ceiling if the gain would push it over), `--dither
-shaped|tpdf|off` (for 16-bit files, default `shaped`). `--help` lists everything.
+shaped|tpdf|off` (for 16-bit files, default `shaped`). Sound: `--audio
+jack|system` picks where it goes (by default JACK when its server runs, else
+the system output), `--device NAME` the system output, `--list-devices` lists
+them. A build with the window opens it when started with no options at all.
+`--help` lists everything.
 
 ### The window
 
@@ -241,7 +267,7 @@ The command line at the bottom takes every command below, and F2
 shows what they answered.
 
 ```bash
-cargo build --release -p mini-daw --features gui
+cargo build --release --features gui
 ./target/release/mini-daw --gui --connect
 ./target/release/mini-daw --project song.daw --gui
 ```
@@ -445,19 +471,17 @@ builds include it; their source, this repository, makes that possible). FLAC use
 | --- | --- |
 | `src/engine.rs` | audio-thread loop: commands in, events, graph, clock |
 | `src/graph.rs` | `Node` trait, tracks, mixing into the master, test tone |
-| `src/dsp/` | building blocks: limiter, loudness meter, true peak, oversampling, dither, denormals |
 | `src/mixer.rs` | channel strips shared lock-free: volume, pan, mute, solo, sends, meters |
-| `src/fx/mod.rs` | insert slots, the EQ, compressor and delay, the shared reverb, and their lock-free settings |
-| `src/fx/drive.rs`, `modulation.rs`, `motion.rs` | drive and bitcrusher; chorus, flanger and phaser; auto filter, tremolo and tape |
-| `src/fx/lfo.rs`, `presets.rs` | the LFO and song clock the moving effects share; effect presets |
+| `src/fx/mod.rs`, `presets.rs` | the effects (from `runedsp::fx`) and effect presets as files |
 | `src/project.rs` | project files, the demo song, building tracks from a project |
-| `src/builtin_synth.rs` | RuneDSP as a graph node, through the Zig engine's C API |
-| `src/synth_params.rs` | parameter table, lock-free parameter values, presets, MIDI CC map |
-| `build.rs` | compiles `zig_dsp` into a static library for the built-in synth |
+| `src/builtin_synth.rs` | `runedsp::Synth` as a graph node, MIDI CC to its parameters |
+| `src/synth_params.rs` | the parameters (from `runedsp::params`), A/B compare, built-in presets, MIDI CC map |
+| `demo/` | a saved demo project and its edited MIDI clips |
 | `src/transport.rs` | transport state and clock math |
 | `src/sequence.rs` | MIDI clips, demo clips, MIDI file import and splitting, sequencer |
 | `src/clap_host.rs` | CLAP library, plugin instance, audio-thread processor |
 | `src/jack_backend.rs` | JACK client and process callback |
+| `src/system_audio.rs` | the system's sound output (cpal) and MIDI inputs (midir) |
 | `src/rt.rs` | audio-thread allocation counter and the trace points eBPF hooks into |
 | `src/recovery.rs` | atomic saves, autosave, the crash log |
 | `tools/rt-trace.sh` | finds what made an audio block late, with bpftrace |
@@ -508,6 +532,103 @@ the values into the engine only when something changed. The Zig engine
 renders in 8-frame vectors, so a note lands at the start of the next vector
 (at most 7 samples, under 0.2 ms, late), whatever the block size.
 
+### Checked, not just promised
+
+`tests/rt_audit.rs` plays a project with every effect, sends and a
+sidechain through the engine, with live MIDI, transport moves, recording,
+clip swaps, a track added while playing, parameter moves and odd block sizes,
+and fails if the audio thread allocates or frees even once. A counting
+allocator is built into the program too, so the `rt` command and the window
+show the same count while it runs: anything but 0 is a bug.
+
+If the engine panics anyway, the callback catches it and plays silence
+instead of taking JACK down; the window and `rt` say so, and the song is
+autosaved at once.
+
+## Real-time setup
+
+mini-daw asks JACK for a real-time thread; whether it gets one is up to the
+system. At start it says so if the audio thread is not real-time, and `rt`
+shows the thread's policy, the load (now and the most), xruns, blocks that
+ran past their time and audio-thread allocations. The window shows the load
+and xruns in the transport bar (hover for the rest).
+
+On Gentoo, as root, once:
+
+```bash
+gpasswd -a "$USER" audio             # then log in again
+cat > /etc/security/limits.d/90-audio.conf <<'LIMITS'
+@audio - rtprio  95
+@audio - memlock unlimited
+LIMITS
+```
+
+Start JACK real-time (`jackd -R ...`, or Realtime in qjackctl's settings).
+`--mlock` keeps mini-daw's memory in RAM so the audio thread never waits on a
+page fault; with `memlock unlimited` it also locks what is mapped later,
+otherwise only what is mapped at start. A low-latency or `PREEMPT` kernel
+(`CONFIG_PREEMPT=y`, or `preempt=full` on a `PREEMPT_DYNAMIC` kernel) and the
+`performance` CPU governor while recording help too. These are settings for
+your machine; mini-daw never changes them itself.
+
+## Finding clicks with eBPF
+
+`tools/rt-trace.sh` watches a running mini-daw with
+[bpftrace](https://github.com/bpftrace/bpftrace). It times every audio block
+against its budget, and for each block that ran late it says why: the thread
+was off the CPU (and which program took it), it slept, it page-faulted, it
+made syscalls or waited on a lock (futex). It also shows how long the audio
+thread waits to be woken, catches every xrun, and prints a summary on Ctrl-C.
+
+It needs bpftrace and a kernel with BPF and uprobes:
+
+```bash
+emerge dev-debug/bpftrace
+# kernel: CONFIG_BPF=y CONFIG_BPF_SYSCALL=y CONFIG_BPF_EVENTS=y
+#         CONFIG_UPROBE_EVENTS=y CONFIG_FTRACE_SYSCALLS=y
+#         CONFIG_DEBUG_INFO_BTF=y (bpftrace reads kernel types from it)
+```
+
+```bash
+mini-daw --project song.daw --play        # in one terminal
+sudo tools/rt-trace.sh           # in another; Ctrl-C to stop
+sudo tools/rt-trace.sh -l 60     # call a block late at 60% of its time
+sudo tools/rt-trace.sh -p PID    # with more than one mini-daw
+```
+
+Reading a late block:
+
+| it says | what to do |
+| --- | --- |
+| preempted by another program | JACK's priority is below that program or an IRQ thread: raise `rtprio`, or lower the other one |
+| page faults | run with `--mlock` |
+| futex / sleeps | something on the audio thread waited for a lock: that is a bug, report it |
+| syscalls | the same: the audio thread must not do I/O |
+| nothing got in its way | the block's own work was too heavy: a bigger buffer, fewer effects, or a lighter patch |
+| slow wakeups | the thread was ready but not run: IRQ threads or another real-time program first |
+
+The release build keeps its symbols (`strip = "debuginfo"`) so the trace can
+find the three trace points (`mini_daw_block_begin`, `mini_daw_block_end`,
+`mini_daw_xrun`), and unwinds on panic (`panic = "unwind"`) so a bug can be
+caught instead of killing the program. The plugin still aborts on a panic at
+the CLAP boundary, as before.
+
+## Saving and crashes
+
+Saves (projects, presets, recorded takes, notes from the piano roll) write a
+new file and rename it over the old one, so a crash mid-save leaves the old
+file whole. Every 2 minutes unsaved changes, including synth sounds and
+unsaved recorded takes, go to `song.daw.autosave` next to the project (for a
+new song, to `~/.local/state/mini-daw/untitled.daw.autosave`); they are also
+kept when you quit or the program hits a bug. Saving the song removes the
+autosave. When one is left over, mini-daw says so at start:
+
+```bash
+mini-daw --project song.daw --recover     # open the autosave instead
+```
+
+Panics are written, with a backtrace, to `~/.local/state/mini-daw/crash.log`.
+
 The master limiter and loudness meter run on the audio thread too: their
 buffers are allocated when the graph is built, the ceiling comes in through
 an atomic, and the meter publishes its readings through atomics a few times
@@ -535,9 +656,9 @@ so a fading reverb tail does not slow the CPU down.
 ## Tests
 
 ```bash
-cargo test -p mini-daw                # includes the built-in synth tests
-# end to end with the real synth:
-RUNEDSP_CLAP=target/release/librunedsp.so cargo test -p mini-daw --test clap_runedsp
+cargo test                            # includes the built-in synth tests
+# end to end with the real plugin, built in runedsp (cargo build --release -p runedsp-plugin):
+RUNEDSP_CLAP=../runedsp/target/release/librunedsp.so cargo test --test clap_runedsp
 ```
 
 ## Not yet

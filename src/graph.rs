@@ -164,6 +164,15 @@ pub struct BlockInfo {
     pub loop_end_beats: f64,
 }
 
+/// What the effects need to know about time for this block.
+fn fx_clock(info: &BlockInfo) -> FxClock {
+    FxClock {
+        fs: info.sample_rate,
+        tempo: info.tempo,
+        beat: info.playing.then_some(info.song_pos_beats),
+    }
+}
+
 /// Something in the graph that makes sound from MIDI.
 pub trait Node: Send {
     fn name(&self) -> &str;
@@ -613,7 +622,7 @@ impl Graph {
             t.node.process(info, t.events.as_slice(), l, r);
             let strip = mixer.and_then(|m| m.track(i));
             if let Some(s) = strip {
-                t.fx.process_at(s.fx(), &FxClock::from(info), l, r);
+                t.fx.process_at(s.fx(), &fx_clock(info), l, r);
             }
             let target = match strip {
                 Some(s) => s.target_gains(any_solo && !s.is_soloed()),
@@ -707,7 +716,7 @@ impl Graph {
             master_r[j] = sum_r[j] as f32;
         }
         if let Some(m) = mixer {
-            master_fx.process_at(m.master().fx(), &FxClock::from(info), master_l, master_r);
+            master_fx.process_at(m.master().fx(), &fx_clock(info), master_l, master_r);
         }
         let (target, master) = match mixer {
             Some(m) => (m.master().target_gains(false), Some(m.master())),

@@ -2,8 +2,8 @@
 //! offline and make sure sound comes out and nothing blows up.
 //!
 //! Needs a built plugin, so it only runs when RUNEDSP_CLAP points at one:
-//!     cargo build --release -p runedsp
-//!     RUNEDSP_CLAP=target/release/librunedsp.so cargo test -p mini-daw --test clap_runedsp
+//!     (in ../runedsp) cargo build --release -p runedsp-plugin
+//!     RUNEDSP_CLAP=../runedsp/target/release/librunedsp.so cargo test --test clap_runedsp
 
 use std::path::PathBuf;
 

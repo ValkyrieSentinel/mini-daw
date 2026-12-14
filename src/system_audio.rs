@@ -7,7 +7,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::engine::{EVENT_CAPACITY, Engine, flush_denormals_to_zero};
+use crate::engine::{EVENT_CAPACITY, Engine};
 use crate::event::{EventBuffer, MidiEvent};
 
 /// Frames per block asked of the device when it lets us choose: about 5 ms at
@@ -152,7 +152,7 @@ struct Callback {
 
 impl Callback {
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize) {
-        flush_denormals_to_zero();
+        crate::dsp::denormal::flush_to_zero();
         let frames = data.len() / channels.max(1);
         let mut done = 0;
         while done < frames {

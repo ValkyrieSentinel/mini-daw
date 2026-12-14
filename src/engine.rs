@@ -783,7 +783,7 @@ mod tests {
         }
         fn process(&mut self, _: &BlockInfo, _: &[MidiEvent], l: &mut [f32], r: &mut [f32]) {
             self.0 += 1;
-            if self.0 == 3 {
+            if self.0 == 5 {
                 panic!("a bug in a node (this panic is part of the test)");
             }
             l.fill(0.5);
@@ -796,7 +796,10 @@ mod tests {
         let (e, _h) = engine_with(Box::new(Bomb(0)), Sequence::empty());
         let mut g = GuardedEngine::new(e);
         let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
-        g.process(&[], &mut l, &mut r);
+        // the master limiter's look-ahead delays the sound by a block or two
+        for _ in 0..3 {
+            g.process(&[], &mut l, &mut r);
+        }
         assert!(l.iter().any(|x| *x != 0.0));
         assert!(!g.status().audio_failed());
         for _ in 0..4 {
