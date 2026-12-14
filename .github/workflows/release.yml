@@ -1,6 +1,6 @@
 # Builds mini-daw (with its window) and the RuneDSP CLAP plugin for Linux,
 # Windows and macOS, and attaches the archives to a GitHub release. The plugin
-# is built from the runedsp version that Cargo.toml names (its tag or branch).
+# is built from the runedsp version that Cargo.toml names (its tag, branch or commit).
 #
 # Make a release: push a tag that starts with v, e.g.
 #     git tag v0.2.0 && git push origin v0.2.0
@@ -44,8 +44,8 @@ jobs:
       - name: Which runedsp
         shell: bash
         run: |
-          ref=$(sed -n 's/^runedsp = {.*\(tag\|branch\) = "\([^"]*\)".*/\2/p' Cargo.toml)
-          echo "RUNEDSP_REF=${ref:?no runedsp tag or branch in Cargo.toml}" >> "$GITHUB_ENV"
+          ref=$(sed -n 's/^runedsp = {.*\(tag\|branch\|rev\) = "\([^"]*\)".*/\2/p' Cargo.toml)
+          echo "RUNEDSP_REF=${ref:?no runedsp tag, branch or rev in Cargo.toml}" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
         with:
