@@ -199,3 +199,97 @@ fn an_old_autosave_survives_a_session_without_changes() {
     auto.saved(&file, text);
     assert!(!left.exists());
 }
+
+/// A node with a bug: plays for a few blocks, then panics.
+struct Bomb(u32);
+
+impl mini_daw::graph::Node for Bomb {
+    fn name(&self) -> &str {
+        "bomb"
+    }
+    fn process(
+        &mut self,
+        _: &mini_daw::graph::BlockInfo,
+        _: &[mini_daw::event::MidiEvent],
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        self.0 += 1;
+        if self.0 > 3 {
+            panic!("a bug in a node (this panic is part of the test)");
+        }
+        l.fill(0.3);
+        r.fill(0.3);
+    }
+}
+
+/// A song whose last track has a bug in it, with the studio watching it the
+/// way the terminal and the window do.
+fn song_with_a_bug(dir: &Path) -> (Engine, EngineHandle, Session, mini_daw::control::Studio) {
+    let spec = ProjectSpec::demo();
+    let (mut graph, session) = project::build(&spec, 48_000.0, 256).unwrap();
+    graph.add_track(mini_daw::graph::TrackSetup::new("bomb", Box::new(Bomb(0)), Sequence::empty()));
+    let (engine, handle) = Engine::new(graph, Transport::new(48_000.0, session.tempo));
+    let file = dir.join("song.daw");
+    let mut studio = mini_daw::control::Studio::new(48_000, dir.to_path_buf());
+    studio.autosave.set_project(Some(file));
+    studio.autosave.baseline(&session, handle.mixer(), 120.0);
+    // a change since the song was opened, which a crash must not lose
+    handle.mixer().tracks()[0].set_volume_db(-9.0);
+    (engine, handle, session, studio)
+}
+
+fn said(studio: &mini_daw::control::Studio) -> String {
+    studio.console.drain().join("\n")
+}
+
+/// The whole chain on the system output: the engine panics inside the
+/// output's callback, the callback goes on in silence, and the studio
+/// autosaves the unsaved change at once and tells the user.
+#[cfg(feature = "system-audio")]
+#[test]
+fn a_panic_on_the_system_output_saves_the_song_at_once() {
+    use mini_daw::system_audio::OutputFeeder;
+
+    let dir = temp_dir("system-panic");
+    let (engine, handle, session, mut studio) = song_with_a_bug(&dir);
+    let (_keys, rx) = rtrb::RingBuffer::new(16);
+    let mut feeder = OutputFeeder::new(engine, rx);
+
+    studio.guard(&session, &handle);
+    assert_eq!(said(&studio), "", "nothing to say before the bug");
+
+    let mut data = vec![0i16; 2 * 512];
+    for _ in 0..8 {
+        feeder.fill(&mut data, 2);
+    }
+    assert!(handle.status().audio_failed());
+    assert!(data.iter().all(|x| *x == 0), "not silent after the bug");
+
+    studio.guard(&session, &handle);
+    let text = said(&studio);
+    let auto = dir.join("song.daw.autosave");
+    assert!(text.contains("plays silence"), "{text}");
+    assert!(text.contains(&auto.display().to_string()), "{text}");
+    assert_eq!(open(&auto).tracks[0].volume_db, -9.0);
+    // said once, not at every tick
+    studio.guard(&session, &handle);
+    assert_eq!(said(&studio), "");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_lost_sound_output_saves_the_song_at_once() {
+    use mini_daw::engine::OutputLost;
+
+    let dir = temp_dir("output-lost");
+    let (_engine, handle, session, mut studio) = song_with_a_bug(&dir);
+    handle.status().set_output_lost(OutputLost::DeviceGone);
+    studio.guard(&session, &handle);
+    let text = said(&studio);
+    assert!(text.contains("unplugged"), "{text}");
+    assert_eq!(open(&dir.join("song.daw.autosave")).tracks[0].volume_db, -9.0);
+    studio.guard(&session, &handle);
+    assert_eq!(said(&studio), "", "said once");
+    fs::remove_dir_all(&dir).unwrap();
+}

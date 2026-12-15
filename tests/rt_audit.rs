@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use mini_daw::engine::{Command, Engine, EngineHandle};
+use mini_daw::engine::{Command, Engine, EngineHandle, GuardedEngine};
 use mini_daw::event::MidiEvent;
 use mini_daw::fx::FxKind;
 use mini_daw::mixer::Mixer;
@@ -83,7 +83,9 @@ fx4 = eq
 ";
 
 struct Rig {
-    engine: Engine,
+    /// Run the way both outputs run it: guarded against panics and broken
+    /// samples.
+    engine: GuardedEngine,
     handle: EngineHandle,
     session: Session,
     l: Vec<f32>,
@@ -98,7 +100,7 @@ impl Rig {
         let (graph, session) = project::build(&spec, SR, MAX_FRAMES).unwrap();
         let (engine, handle) = Engine::new(graph, Transport::new(SR, session.tempo));
         Rig {
-            engine,
+            engine: GuardedEngine::new(engine),
             handle,
             session,
             l: vec![0.0; 4096],
@@ -110,10 +112,9 @@ impl Rig {
     fn block(&mut self, frames: usize, live: &[MidiEvent]) {
         let (l, r) = (&mut self.l[..frames], &mut self.r[..frames]);
         self.engine.process(live, l, r);
-        assert!(
-            l.iter().chain(r.iter()).all(|x| x.is_finite()),
-            "the engine made a NaN or infinity"
-        );
+        let st = self.handle.status();
+        assert!(!st.audio_failed(), "the engine panicked");
+        assert_eq!(st.bad_blocks(), 0, "the engine made a NaN or infinity");
     }
 
     fn seconds(&mut self, s: f64, frames: usize) {
@@ -304,6 +305,41 @@ fn the_audio_thread_never_allocates() {
     rig.step("stop, and long silence (reverb and delay tails)", |r| {
         r.handle.send(Command::Stop).unwrap();
         r.seconds(10.0, MAX_FRAMES);
+    });
+
+    #[cfg(feature = "system-audio")]
+    rig.step("the system output's callback: formats, channels, keyboard", |r| {
+        use mini_daw::system_audio::{MAX_BLOCK, OutputFeeder};
+        let (spec, _) = ProjectSpec::parse(PROJECT, std::path::Path::new(".")).unwrap();
+        // a second engine on the same song, fed the way the system output
+        // feeds it; only its blocks count as audio, as everywhere here
+        let (graph, session) = project::build(&spec, SR, MAX_FRAMES).unwrap();
+        let (engine, mut handle) = Engine::new(graph, Transport::new(SR, session.tempo));
+        let (mut keys, rx) = rtrb::RingBuffer::new(64);
+        let mut feeder = OutputFeeder::new(engine, rx);
+        handle.send(Command::Play).unwrap();
+        let mut f32s = vec![0.0f32; 6 * (MAX_BLOCK + 33)];
+        let mut i16s = vec![0i16; 6 * 512];
+        let mut u16s = vec![0u16; 2 * 300];
+        for i in 0..200u32 {
+            let k = 48 + (i % 24) as u8;
+            let _ = keys.push([0x90, k, 100]);
+            let _ = keys.push([0x80, k.wrapping_sub(3), 0]);
+            match i % 4 {
+                0 => feeder.fill(&mut f32s[..2 * 256], 2),
+                1 => feeder.fill(&mut i16s, 6),
+                2 => feeder.fill(&mut u16s[..301], 1),
+                _ => feeder.fill(&mut f32s, 6),
+            }
+        }
+        handle.send(Command::Shutdown).unwrap();
+        feeder.fill(&mut f32s[..64], 2);
+        assert!(!feeder.status().audio_failed(), "the system output's callback failed");
+        assert_eq!(feeder.status().bad_blocks(), 0);
+        // plugins (in the session) outlive the engine, as in the program
+        drop(feeder);
+        drop((handle, session));
+        let _ = r;
     });
 
     rig.step("shutdown", |r| {

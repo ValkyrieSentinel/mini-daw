@@ -998,6 +998,8 @@ impl App {
         let realtime = st.scheduling().map(|s| s.is_realtime());
         let (text, color) = if st.audio_failed() {
             ("audio stopped".to_string(), theme::REC)
+        } else if st.output_lost().is_some() {
+            ("output lost".to_string(), theme::REC)
         } else {
             let mut t = format!("dsp {:.0}%", self.health.load * 100.0);
             if xruns > 0 {
@@ -1006,7 +1008,14 @@ impl App {
             if realtime == Some(false) {
                 t += "  not rt";
             }
-            let bad = xruns > 0 || allocs > 0 || realtime == Some(false) || self.health.load > 0.8;
+            if st.bad_blocks() > 0 {
+                t += "  nan";
+            }
+            let bad = xruns > 0
+                || allocs > 0
+                || st.bad_blocks() > 0
+                || realtime == Some(false)
+                || self.health.load > 0.8;
             (t, if bad { theme::ACCENT } else { theme::DIM })
         };
         let sched = match st.scheduling() {
@@ -1014,12 +1023,16 @@ impl App {
             Some(s) => format!("NOT real-time ({}): start JACK with -R, see the README", s.policy_name()),
             None => "scheduling not known yet".into(),
         };
-        let tip = format!(
-            "Audio thread: {sched}\nLoad: {:.0}% now, {:.0}% at most\nXruns: {xruns}\nLate blocks: {}\nAllocations on the audio thread: {allocs}",
+        let mut tip = format!(
+            "Audio thread: {sched}\nLoad: {:.0}% now, {:.0}% at most\nXruns: {xruns}\nLate blocks: {}\nAllocations on the audio thread: {allocs}\nBlocks with broken samples (muted): {}",
             self.health.load * 100.0,
             st.max_load() * 100.0,
             st.late_blocks(),
+            st.bad_blocks(),
         );
+        if let Some(why) = st.output_lost() {
+            tip += &format!("\nOutput stopped: {}. Save the song and start mini-daw again", why.text());
+        }
         ui.label(egui::RichText::new(text).monospace().color(color)).on_hover_text(tip);
     }
 }

@@ -284,6 +284,9 @@ pub struct Graph {
     loudness_steps: u64,
     /// The limiter's ceiling until `freeze` hands it to the mixer.
     pending_ceiling_db: f32,
+    /// Blocks whose mix had NaN or infinite samples before the limiter (it
+    /// mutes them, but the effects that made them may stay broken).
+    bad_blocks: u64,
     #[cfg(test)]
     limiter_bypass: bool,
     /// The track live MIDI went to last block.
@@ -321,6 +324,7 @@ impl Graph {
             loudness: Box::new(loudness::Meter::new(48_000.0)),
             loudness_steps: 0,
             pending_ceiling_db: crate::dsp::limiter::DEFAULT_CEILING_DB,
+            bad_blocks: 0,
             #[cfg(test)]
             limiter_bypass: false,
             live_track: 0,
@@ -572,6 +576,12 @@ impl Graph {
         self.tracks.iter().map(|t| t.events.dropped()).sum()
     }
 
+    /// Blocks whose mix had NaN or infinite samples going into the master
+    /// limiter, which turned them into silence.
+    pub fn bad_blocks(&self) -> u64 {
+        self.bad_blocks
+    }
+
     /// True if any clip still holds a note on.
     pub fn has_active_clip_notes(&self) -> bool {
         self.tracks.iter().any(|t| t.sequencer.has_active_notes())
@@ -652,6 +662,7 @@ impl Graph {
             limiter,
             loudness,
             loudness_steps,
+            bad_blocks,
             ..
         } = self;
         #[cfg(test)]
@@ -730,6 +741,11 @@ impl Graph {
         }
         if let Some(m) = mixer {
             limiter.set_ceiling_db(m.master_bus().ceiling_db());
+        }
+        // the limiter mutes NaN and infinity; count them, so a broken effect
+        // or plugin that leaves only silence behind is not a mystery
+        if master_l.iter().chain(master_r.iter()).any(|x| !x.is_finite()) {
+            *bad_blocks += 1;
         }
         if !bypass {
             limiter.process(info.sample_rate, master_l, master_r);
