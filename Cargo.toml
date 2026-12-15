@@ -11,8 +11,8 @@ publish = false
 # both at once, point it at a checkout next to this one (see README,
 # "Working on runedsp too").
 # Clean sound in the synth (DC blocker, de-click, PolyBLEP, anti-aliased
-# shaper): runedsp branch claude/clean-sound, by commit until it is merged
-# and tagged. It sits on top of v0.3.0.
+# shaper): runedsp PR #28, merged into its master; by commit until it is
+# tagged. It sits on top of v0.3.0.
 runedsp = { git = "https://github.com/ValkyrieSentinel/runedsp", rev = "edc8f3f3c2587e45cc0b501e1e225b4544e1274b", default-features = false }
 clap-sys = "0.6"
 flacenc = { version = "0.5", default-features = false, features = ["par"] }
