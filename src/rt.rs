@@ -134,6 +134,37 @@ pub extern "C" fn mini_daw_xrun() {
     unsafe { std::arch::asm!("", options(nostack, preserves_flags)) }
 }
 
+/// Locks the program's memory in RAM (`--mlock`, with either sound output), so the audio thread never waits for a
+/// page to come back from swap or be mapped in the middle of a block (a
+/// classic cause of clicks right after starting). Locks future memory too
+/// only when the memory-lock limit is unlimited, because with a limit later
+/// allocations could fail. Returns what it did, or why it could not.
+#[cfg(all(unix, any(feature = "jack", feature = "system-audio")))]
+pub fn lock_memory() -> Result<&'static str, String> {
+    let mut lim: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: valid out-pointer
+    let unlimited = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut lim) } == 0
+        && lim.rlim_cur == libc::RLIM_INFINITY;
+    let flags = if unlimited {
+        libc::MCL_CURRENT | libc::MCL_FUTURE
+    } else {
+        libc::MCL_CURRENT
+    };
+    // SAFETY: no pointers involved
+    if unsafe { libc::mlockall(flags) } == 0 {
+        Ok(if unlimited {
+            "memory locked (now and future)"
+        } else {
+            "memory locked (what is mapped now)"
+        })
+    } else {
+        Err(format!(
+            "could not lock memory ({}); raise the memlock limit, see \"Real-time setup\" in the README",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

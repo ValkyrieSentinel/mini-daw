@@ -14,7 +14,7 @@
 //! goes back out, so it is freed off the audio thread).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::event::{EventBuffer, MidiEvent};
@@ -79,6 +79,49 @@ pub struct EngineStatus {
     sched_policy: AtomicI32,
     sched_priority: AtomicI32,
     audio_failed: AtomicBool,
+    /// Blocks with NaN or infinite samples: in the mix, where the master
+    /// limiter muted them (published by the engine), and at the output, where
+    /// `GuardedEngine` muted them.
+    mix_bad_blocks: AtomicU64,
+    output_bad_blocks: AtomicU64,
+    /// Why the sound output stopped, an `OutputLost` as u8 (0: it did not).
+    output_lost: AtomicU8,
+    /// Problems the sound output reported that did not stop it.
+    output_errors: AtomicU64,
+    /// Blocks the sound output asked for, whatever the engine did with them.
+    output_blocks: AtomicU64,
+}
+
+/// Why the sound output stopped on its own (the system output only: JACK
+/// keeps calling the engine until mini-daw lets go of it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputLost {
+    /// The device went away, like a USB interface or headphones unplugged.
+    DeviceGone = 1,
+    /// The system changed the device's setting under the stream.
+    Invalidated = 2,
+    /// The sound server (PipeWire, PulseAudio, Core Audio) went away.
+    HostGone = 3,
+}
+
+impl OutputLost {
+    fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(OutputLost::DeviceGone),
+            2 => Some(OutputLost::Invalidated),
+            3 => Some(OutputLost::HostGone),
+            _ => None,
+        }
+    }
+
+    /// What happened, for the user.
+    pub fn text(self) -> &'static str {
+        match self {
+            OutputLost::DeviceGone => "the sound output went away (unplugged?)",
+            OutputLost::Invalidated => "the system changed the sound output's setting",
+            OutputLost::HostGone => "the system's sound server went away",
+        }
+    }
 }
 
 /// How the audio thread is scheduled, as the backend saw it from inside.
@@ -170,6 +213,46 @@ impl EngineStatus {
     }
     pub fn set_audio_failed(&self) {
         self.audio_failed.store(true, Ordering::Release);
+    }
+
+    /// Blocks in which the engine made NaN or infinite samples. They were
+    /// muted, but the engine's state may be broken from then on.
+    pub fn bad_blocks(&self) -> u64 {
+        self.mix_bad_blocks.load(Ordering::Relaxed) + self.output_bad_blocks.load(Ordering::Relaxed)
+    }
+    fn note_bad_block(&self) {
+        self.output_bad_blocks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Why the sound output stopped, once it has.
+    pub fn output_lost(&self) -> Option<OutputLost> {
+        OutputLost::from_u8(self.output_lost.load(Ordering::Acquire))
+    }
+    /// Called by the backend (any thread) when its output stopped for good.
+    /// The first reason is kept.
+    pub fn set_output_lost(&self, why: OutputLost) {
+        let _ = self
+            .output_lost
+            .compare_exchange(0, why as u8, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    /// Problems the sound output reported that it went on after.
+    pub fn output_errors(&self) -> u64 {
+        self.output_errors.load(Ordering::Relaxed)
+    }
+    pub fn note_output_error(&self) {
+        self.output_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Blocks the sound output has asked for so far. It keeps counting after
+    /// the engine failed (the output then gets silence), and stops when the
+    /// output stops calling.
+    pub fn output_blocks(&self) -> u64 {
+        self.output_blocks.load(Ordering::Relaxed)
+    }
+    /// Called by the backend at every block, from the audio thread.
+    pub fn note_output_block(&self) {
+        self.output_blocks.fetch_add(1, Ordering::Relaxed);
     }
 
     fn note_load(&self, used: f64, budget: f64) {
@@ -549,6 +632,8 @@ impl Engine {
         s.steady_time.store(self.steady_time, Ordering::Relaxed);
         s.dropped_events
             .store(self.graph.dropped_events(), Ordering::Relaxed);
+        s.mix_bad_blocks
+            .store(self.graph.bad_blocks(), Ordering::Relaxed);
     }
 }
 
@@ -559,6 +644,12 @@ impl Engine {
 /// `EngineStatus::audio_failed` tells the control side, which autosaves and
 /// asks the user to restart. Only works where panics unwind (mini-daw is
 /// built with `panic = "unwind"`).
+///
+/// It also stands between the engine and the speakers: NaN and infinite
+/// samples become silence (counted in `EngineStatus::bad_blocks`) and
+/// everything else is kept within full scale (0 dBFS, the master limiter's
+/// highest ceiling), so a bug never reaches the output as a burst of noise.
+/// Both outputs, JACK and the system's, run the engine through this.
 pub struct GuardedEngine {
     engine: Engine,
     status: Arc<EngineStatus>,
@@ -584,6 +675,9 @@ impl GuardedEngine {
             }))
             .is_ok();
             if ok {
+                if !(sanitize(out_l) & sanitize(out_r)) {
+                    self.status.note_bad_block();
+                }
                 return;
             }
             self.failed = true;
@@ -592,6 +686,25 @@ impl GuardedEngine {
         out_l.fill(0.0);
         out_r.fill(0.0);
     }
+}
+
+/// The loudest sample that goes to the output: full scale.
+pub const OUTPUT_LIMIT: f32 = 1.0;
+
+/// Makes `buf` safe to play: NaN and infinite samples become 0, the rest is
+/// kept within `OUTPUT_LIMIT`. Returns false if there were NaN or infinite
+/// samples. One pass, no allocation.
+pub fn sanitize(buf: &mut [f32]) -> bool {
+    let mut clean = true;
+    for x in buf {
+        if x.is_finite() {
+            *x = x.clamp(-OUTPUT_LIMIT, OUTPUT_LIMIT);
+        } else {
+            *x = 0.0;
+            clean = false;
+        }
+    }
+    clean
 }
 
 #[cfg(test)]
@@ -809,5 +922,48 @@ mod tests {
         }
         assert!(g.status().audio_failed());
         assert!(l.iter().chain(&r).all(|x| *x == 0.0), "not silent after the failure");
+    }
+
+    struct Poison;
+    impl Node for Poison {
+        fn name(&self) -> &str {
+            "poison"
+        }
+        fn process(&mut self, _: &BlockInfo, _: &[MidiEvent], l: &mut [f32], r: &mut [f32]) {
+            l.fill(f32::NAN);
+            r.fill(f32::INFINITY);
+        }
+    }
+
+    #[test]
+    fn nan_from_the_engine_is_muted_and_counted() {
+        let (e, _h) = engine_with(Box::new(Poison), Sequence::empty());
+        let mut g = GuardedEngine::new(e);
+        let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+        for _ in 0..4 {
+            g.process(&[], &mut l, &mut r);
+        }
+        assert!(l.iter().chain(&r).all(|x| *x == 0.0), "broken samples got through");
+        assert!(g.status().bad_blocks() > 0);
+        assert!(!g.status().audio_failed(), "bad samples are not a panic");
+    }
+
+    #[test]
+    fn sanitize_keeps_good_samples_and_clamps_the_rest() {
+        let mut b = [0.25, -0.5, 1.0, -1.0, 3.0, -7.0, f32::NAN, f32::NEG_INFINITY, 1e-20];
+        assert!(!sanitize(&mut b));
+        assert_eq!(b, [0.25, -0.5, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 1e-20]);
+        let mut ok = [0.1f32, -0.2];
+        assert!(sanitize(&mut ok));
+        assert_eq!(ok, [0.1, -0.2]);
+    }
+
+    #[test]
+    fn the_first_reason_the_output_stopped_is_kept() {
+        let st = EngineStatus::default();
+        assert_eq!(st.output_lost(), None);
+        st.set_output_lost(OutputLost::DeviceGone);
+        st.set_output_lost(OutputLost::HostGone);
+        assert_eq!(st.output_lost(), Some(OutputLost::DeviceGone));
     }
 }

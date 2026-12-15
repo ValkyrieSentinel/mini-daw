@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::engine::{Command, EngineHandle, EngineStatus};
 use crate::export::{self, Length, Settings};
@@ -204,14 +205,24 @@ pub fn health_text(st: &EngineStatus) -> String {
         Some(s) => format!("NOT real-time ({})", s.policy_name()),
         None => "scheduling not known yet".into(),
     };
-    format!(
+    let mut t = format!(
         "audio thread: {sched}, load now {:.0}% (most {:.0}%), xruns {}, late blocks {}, allocations {}",
         st.take_peak_load() * 100.0,
         st.max_load() * 100.0,
         st.xruns(),
         st.late_blocks(),
         rt::audio_allocations(),
-    )
+    );
+    if st.bad_blocks() > 0 {
+        t += &format!(", blocks with broken samples (muted) {}", st.bad_blocks());
+    }
+    if st.output_errors() > 0 {
+        t += &format!(", output errors {}", st.output_errors());
+    }
+    if let Some(why) = st.output_lost() {
+        t += &format!(", output stopped: {}", why.text());
+    }
+    t
 }
 
 /// A line worth showing unasked when something is wrong with the audio
@@ -219,6 +230,15 @@ pub fn health_text(st: &EngineStatus) -> String {
 pub fn health_warning(st: &EngineStatus) -> Option<String> {
     if st.audio_failed() {
         return Some("the audio engine stopped after a bug and plays silence: save the song and start mini-daw again".into());
+    }
+    if let Some(why) = st.output_lost() {
+        return Some(format!("{}, so the sound stopped: save the song and start mini-daw again", why.text()));
+    }
+    if st.bad_blocks() > 0 {
+        return Some(format!(
+            "the audio engine made broken samples (NaN) in {} blocks; they were muted. If the sound stays gone, save the song and start mini-daw again",
+            st.bad_blocks()
+        ));
     }
     if let Some(s) = st.scheduling()
         && !s.is_realtime()
@@ -589,6 +609,42 @@ pub struct Studio {
     pub autosave: Autosave,
     /// The audio failure has been handled (saved and said).
     audio_failure_seen: bool,
+    output_lost_seen: bool,
+    bad_blocks_seen: bool,
+    stall: StallWatch,
+}
+
+/// How long the sound output may go without asking for a block before the
+/// user hears about it.
+pub const OUTPUT_STALL: Duration = Duration::from_secs(3);
+
+/// Notices when the sound output stops asking for blocks, which the user
+/// hears as a stuck tone or sudden silence: the system's audio thread died,
+/// or JACK dropped mini-daw.
+#[derive(Default)]
+pub struct StallWatch {
+    last: Option<(u64, Instant)>,
+    stalled: bool,
+}
+
+impl StallWatch {
+    /// Feeds the output's block count as seen at `now`. Returns true once
+    /// when it has not moved for `OUTPUT_STALL`; starts over when it moves.
+    pub fn check(&mut self, blocks: u64, now: Instant) -> bool {
+        match self.last {
+            Some((b, since)) if b == blocks => {
+                if !self.stalled && now.duration_since(since) >= OUTPUT_STALL {
+                    self.stalled = true;
+                    return true;
+                }
+            }
+            _ => {
+                self.last = Some((blocks, now));
+                self.stalled = false;
+            }
+        }
+        false
+    }
 }
 
 /// A recording in progress.
@@ -610,6 +666,9 @@ impl Studio {
             console: Console::default(),
             autosave: Autosave::new(None),
             audio_failure_seen: false,
+            output_lost_seen: false,
+            bad_blocks_seen: false,
+            stall: StallWatch::default(),
         }
     }
 
@@ -620,19 +679,52 @@ impl Studio {
         let tempo = st.tempo();
         if st.audio_failed() && !self.audio_failure_seen {
             self.audio_failure_seen = true;
-            let saved = match self.autosave.save_now(session, handle.mixer(), tempo) {
-                Ok(Some(p)) => format!(" The song is autosaved in {}.", p.display()),
-                Ok(None) => " The song was already saved.".into(),
-                Err(e) => format!(" Autosave failed too: {e}."),
-            };
+            let saved = self.autosave_text(session, handle, tempo);
             self.console.say(format!(
                 "the audio engine stopped after a bug and plays silence.{saved} Start mini-daw again; details in {}",
                 recovery::crash_log().display()
             ));
             return;
         }
+        if let Some(why) = st.output_lost()
+            && !self.output_lost_seen
+        {
+            self.output_lost_seen = true;
+            let saved = self.autosave_text(session, handle, tempo);
+            self.console.say(format!(
+                "{}, so the sound stopped.{saved} Start mini-daw again to play on",
+                why.text()
+            ));
+            return;
+        }
+        if st.bad_blocks() > 0 && !self.bad_blocks_seen {
+            self.bad_blocks_seen = true;
+            let saved = self.autosave_text(session, handle, tempo);
+            self.console.say(format!(
+                "the audio engine made broken samples (NaN); they were muted.{saved} If the sound stays gone, start mini-daw again"
+            ));
+            return;
+        }
+        if !st.is_stopped() && self.stall.check(st.output_blocks(), Instant::now()) {
+            let saved = self.autosave_text(session, handle, tempo);
+            self.console.say(format!(
+                "the sound output has not asked for sound for {} seconds.{saved} If the sound is stuck or gone, start mini-daw again",
+                OUTPUT_STALL.as_secs()
+            ));
+            return;
+        }
         if let Some(Err(e)) = self.autosave.tick(session, handle.mixer(), tempo) {
             self.console.say(e);
+        }
+    }
+
+    /// Autosaves at once because something went wrong; says where, as a
+    /// sentence to add to the message.
+    fn autosave_text(&mut self, session: &Session, handle: &EngineHandle, tempo: f64) -> String {
+        match self.autosave.save_now(session, handle.mixer(), tempo) {
+            Ok(Some(p)) => format!(" The song is autosaved in {}.", p.display()),
+            Ok(None) => " The song was already saved.".into(),
+            Err(e) => format!(" Autosave failed too: {e}."),
         }
     }
 
@@ -1193,6 +1285,20 @@ pub fn print_lineup(con: &Console, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_output_is_noticed_once_and_forgiven_when_it_moves() {
+        let mut w = StallWatch::default();
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(!w.check(10, at(0)));
+        assert!(!w.check(10, at(2_900)), "too soon");
+        assert!(w.check(10, at(3_000)), "stalled for 3 s");
+        assert!(!w.check(10, at(9_000)), "said once");
+        assert!(!w.check(11, at(9_100)), "moving again");
+        assert!(!w.check(12, at(12_000)));
+        assert!(w.check(12, at(15_100)), "a new stall is said again");
+    }
 
     #[test]
     fn grids_and_take_names() {

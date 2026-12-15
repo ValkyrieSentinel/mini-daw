@@ -566,8 +566,23 @@ allocator is built into the program too, so the `rt` command and the window
 show the same count while it runs: anything but 0 is a bug.
 
 If the engine panics anyway, the callback catches it and plays silence
-instead of taking JACK down; the window and `rt` say so, and the song is
-autosaved at once.
+instead of taking the program down, on JACK and on the system output alike;
+the window and `rt` say so, and the song is autosaved at once. (On macOS a
+panic that left Core Audio's callback would end the whole program, and on
+Linux and Windows it would end the system's audio thread and leave the
+device stuck on its last buffer.) What reaches the output is checked on the
+way: NaN and infinite samples are muted and counted, and nothing goes past
+full scale.
+
+The system output also tells mini-daw what happens to it: its xruns are
+counted like JACK's, and when the device goes away (unplugged), the system
+changes its setting or the sound server stops, mini-daw autosaves and says
+so. If the output stops asking for sound for 3 seconds without saying why,
+which is heard as a stuck tone or sudden silence, mini-daw autosaves and
+says that too. `tests/recovery.rs` makes the engine panic inside the system
+output's callback and checks that the unsaved song lands in the autosave;
+on Linux a unit test does the same through a real stream on ALSA's null
+device.
 
 ## Real-time setup
 
@@ -589,7 +604,7 @@ LIMITS
 
 Start JACK real-time (`jackd -R ...`, or Realtime in qjackctl's settings).
 `--mlock` keeps mini-daw's memory in RAM so the audio thread never waits on a
-page fault; with `memlock unlimited` it also locks what is mapped later,
+page fault (with JACK or the system output, on Linux and macOS); with `memlock unlimited` it also locks what is mapped later,
 otherwise only what is mapped at start. A low-latency or `PREEMPT` kernel
 (`CONFIG_PREEMPT=y`, or `preempt=full` on a `PREEMPT_DYNAMIC` kernel) and the
 `performance` CPU governor while recording help too. These are settings for

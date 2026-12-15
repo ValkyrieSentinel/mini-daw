@@ -566,13 +566,13 @@ fn run_live(o: &Options, spec: &ProjectSpec) -> Result<(), String> {
         }
     }
     if o.mlock {
-        #[cfg(feature = "jack")]
-        match jack_backend::lock_memory() {
+        #[cfg(unix)]
+        match mini_daw::rt::lock_memory() {
             Ok(what) => studio.console.say(what),
             Err(e) => studio.console.say(e),
         }
-        #[cfg(not(feature = "jack"))]
-        studio.console.say("--mlock works only in a build with JACK");
+        #[cfg(not(unix))]
+        studio.console.say("--mlock is not available on this system");
     }
     let running = match opened {
         #[cfg(feature = "jack")]

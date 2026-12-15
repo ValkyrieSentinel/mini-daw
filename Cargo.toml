@@ -38,7 +38,7 @@ jack = ["dep:jack", "dep:ctrlc", "dep:libc"]
 # Core Audio on macOS, ALSA on Linux (needs the ALSA development files there).
 # MIDI keyboards are opened through the system too. With both this and jack,
 # JACK is used when its server runs and the system output otherwise.
-system-audio = ["dep:cpal", "dep:midir", "dep:ctrlc"]
+system-audio = ["dep:cpal", "dep:midir", "dep:ctrlc", "dep:libc"]
 # RuneDSP built into the DAW. Builds runedsp's Zig engine with `zig` 0.14
 # (on PATH, or ZIG=...).
 builtin-synth = ["runedsp/synth"]
